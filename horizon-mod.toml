@@ -1,6 +1,6 @@
 id = "jei_hzn"
-name = "Hippeds Just Enough Items for Horizon"
-version = "0.10.11"
+name = "Hipped´s Just Enough Items for Horizon"
+version = "0.10.12"
 description = "Native Rust port of Just Enough Items for Horizon."
 authors = ["mezz", "Horizon JEI contributors"]
 api = "0.2"
