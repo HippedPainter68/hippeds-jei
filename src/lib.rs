@@ -1,6 +1,7 @@
 mod brewing;
 mod catalog;
 mod creative;
+mod inventory;
 mod model;
 pub mod plugins;
 mod render;
@@ -158,11 +159,27 @@ impl Hooks for Jei {
             self.state().hide_key_press(host);
             let action = self.state().pending.take();
             if let Some(action) = action {
-                match action.run(host) {
-                    Ok(Some(message)) => {
-                        self.state().status = Some((message, std::time::Instant::now()))
+                let craft = matches!(&action, ui::Action::Transfer(_, _, Some(_)));
+                if let ui::Action::Transfer(id, _, Some(start)) = &action {
+                    match inventory::check(host, id, *start) {
+                        inventory::Check::Waiting => {
+                            self.state().pending = Some(action);
+                            return;
+                        }
+                        inventory::Check::Blocked(key, fallback) => {
+                            let message = host
+                                .translate(key)
+                                .filter(|s| s != key)
+                                .unwrap_or_else(|| fallback.to_owned());
+                            self.state().status = Some((message, std::time::Instant::now()));
+                            return;
+                        }
+                        inventory::Check::Ready => {}
                     }
-                    Ok(None) => {}
+                }
+                match action.run(host) {
+                    Ok(()) if craft => self.state().recipes.close(),
+                    Ok(()) => {}
                     Err(error) => self.state().status = Some((error, std::time::Instant::now())),
                 }
             }

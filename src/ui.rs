@@ -73,7 +73,8 @@ impl Background {
 
 pub(crate) enum Action {
     Give(ItemKey, bool),
-    Transfer(String, bool),
+    // Only crafting grids support a timed ingredient check.
+    Transfer(String, bool, Option<Instant>),
     /// Into the open station: quick-move one matching stack per recipe input
     /// from the player's inventory, as a shift-click does. Each input is the
     /// set of items that fits its slot (a tag's logs, a potion's variants).
@@ -84,8 +85,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    /// Runs the action: `Err` for a failure, `Ok(Some(..))` for a line to show.
-    pub fn run(self, host: &mut dyn ClientHost) -> Result<Option<String>, String> {
+    pub fn run(self, host: &mut dyn ClientHost) -> Result<(), String> {
         match self {
             Self::Give(item, max) => {
                 let count = if max {
@@ -94,24 +94,21 @@ impl Action {
                     1
                 };
                 match host.give(item, count) {
-                    Ok(()) => Ok(None),
+                    Ok(()) => Ok(()),
                     // `give` is the creative way; in survival with cheats the server
                     // part's own command fills the inventory.
                     Err(creative_only) => {
                         let id = item.id(host);
                         host.send_chat(&format!("/jei give {id} {count}"))
                             .map_err(|error| format!("{creative_only} ({error})"))
-                            .map(|()| None)
                     }
                 }
             }
-            Self::Transfer(id, max) => {
+            Self::Transfer(id, max, _) => {
                 host.transfer_recipe_id(&id, max);
-                Ok(Some(format!("Transfer requested: {id}")))
+                Ok(())
             }
-            Self::TransferStation { inputs, max } => {
-                transfer_station(host, &inputs, max).map(|()| None)
-            }
+            Self::TransferStation { inputs, max } => transfer_station(host, &inputs, max),
         }
     }
 }
@@ -395,6 +392,7 @@ impl State {
                 }
             }
             Target::Transfer(recipe) => {
+                self.status = None;
                 write(
                     host,
                     "transfer-click.txt",
@@ -449,7 +447,9 @@ impl State {
                             recipe.category()
                         );
                         write(host, "transfer-route.txt", route.as_bytes());
-                        Action::Transfer(recipe.id.clone(), max)
+                        let check =
+                            (recipe.category() == model::Category::Crafting).then(Instant::now);
+                        Action::Transfer(recipe.id.clone(), max, check)
                     });
                 }
             }
@@ -586,6 +586,8 @@ impl State {
         }
         if self.recipes.is_open() {
             if key == "escape" {
+                self.pending = None;
+                self.status = None;
                 self.recipes.close();
                 return true;
             }

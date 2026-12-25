@@ -1,6 +1,7 @@
 use mod_api::{ClientHost, ConfigPath, DrawContext, ScreenView};
 
 use crate::catalog::Catalog;
+use crate::inventory;
 use crate::model::{self, Bookmarks, Category, Lookup, Rect, Screen, Settings, Stack};
 use crate::ui::{Background, Region, State, Target, hit, in_rect, read};
 
@@ -426,8 +427,41 @@ fn sprite_name(name: &str) -> String {
     format!("jei_hzn:gui/sprites/{name}")
 }
 
-fn panel_sprite(draw: &mut dyn DrawContext, name: &str, rect: Rect) {
-    draw.gui_nine_slice(&sprite_name(name), rect, WHITE);
+// Without sprite metadata Horizon falls back to a one-pixel border and
+// tiles the remaining bevel across the panel. Keep the packaged .mcmeta
+// insets and stretch only the interior, even on a rebuilt HUD atlas.
+fn panel_sprite(draw: &mut dyn DrawContext, name: &str, [x, y, w, h]: Rect) {
+    let sprite = sprite_name(name);
+    let (size, left, right) = match name {
+        "gui_background_v2"
+        | "single_recipe_background_v2"
+        | "ingredient_list_background_v2"
+        | "bookmark_list_background_v2" => (64., 16., 16.),
+        "search_background_v2" => (20., 6., 6.),
+        "catalyst_tab_v2" => (28., 8., 9.),
+        "ingredient_list_slot_background_v2"
+        | "bookmark_list_slot_background_v2"
+        | "recipe_catalyst_slot_background_v2" => (18., 4., 4.),
+        _ => return draw.gui_nine_slice(&sprite, [x, y, w, h], WHITE),
+    };
+    for (u, sw, dx, dw) in slices(w, size, left, right) {
+        for (v, sh, dy, dh) in slices(h, size, left, left) {
+            if dw > 0. && dh > 0. {
+                draw.sprite(&sprite, [u, v, sw, sh], [x + dx, y + dy, dw, dh], None);
+            }
+        }
+    }
+}
+
+// Each region is (source offset, source length, destination offset, destination length).
+fn slices(length: f32, size: f32, start: f32, end: f32) -> [(f32, f32, f32, f32); 3] {
+    let a = (length * 0.5).floor().min(start);
+    let b = (length * 0.5).floor().min(end);
+    [
+        (0., a, 0., a),
+        (a, size - a - b, a, length - a - b),
+        (size - b, b, length - b, b),
+    ]
 }
 
 fn icon(draw: &mut dyn DrawContext, name: &str, size: [f32; 2], [x, y, w, h]: Rect) -> bool {
@@ -741,6 +775,11 @@ fn draw_recipes(
         let _ = icon(draw, arrow, [9.0, 7.0], rect);
     }
     let grid = category == Category::Crafting;
+    let side = if grid {
+        inventory::grid_side(host, view)
+    } else {
+        0
+    };
     let row_h = match category {
         Category::Crafting => 66.0,
         Category::Brewing => 73.0,
@@ -788,7 +827,9 @@ fn draw_recipes(
         .enumerate()
     {
         let recipe = &catalog.index.recipes[index];
+        let compact = side == 2 && inventory::fits_inventory(recipe);
         let body_w = match category {
+            Category::Crafting if compact => 106.0,
             Category::Crafting => 124.0,
             Category::Brewing => 122.0,
             Category::Anvil => 133.0,
@@ -797,11 +838,12 @@ fn draw_recipes(
             Category::Smithing => 116.0,
             _ => (recipe.inputs.len().clamp(1, 5) as f32 * CELL + 65.0).max(90.0),
         };
+        let inset = if compact { CELL / 2.0 } else { 0.0 };
         let body = [
             x + ((w - body_w) / 2.0).floor(),
-            y + 35.0 + row as f32 * row_h,
+            y + 35.0 + row as f32 * row_h + inset,
             body_w,
-            row_h - 4.0,
+            row_h - 4.0 - 2.0 * inset,
         ];
         panel_sprite(draw, "single_recipe_background_v2", body);
         hits.push((body, Target::Body(index)));
@@ -817,7 +859,7 @@ fn draw_recipes(
                         .get(index)
                         .is_some_and(|machine| machine.transfer_menu.as_deref() == view.menu)
             }
-            _ => supports_transfer(host, catalog, view, station),
+            _ => supports_transfer(host, catalog, view, station, side),
         };
         if view.id == "inventory" && !recipe.id.is_empty() && transferable {
             let transfer = [
@@ -826,9 +868,16 @@ fn draw_recipes(
                 13.0,
                 13.0,
             ];
-            button(draw, transfer, "", mouse);
-            let _ = icon(draw, "icons/recipe_transfer", [7.0, 7.0], transfer);
-            hits.push((transfer, Target::Transfer(index)));
+            if side == 2 && !compact {
+                // A table-only recipe stays discoverable without a dead "+".
+                if let Some(id) = catalog.by_key("minecraft:crafting_table") {
+                    draw_item(draw, mouse, catalog, transfer, Stack::one(id), hits);
+                }
+            } else {
+                button(draw, transfer, "", mouse);
+                let _ = icon(draw, "icons/recipe_transfer", [7.0, 7.0], transfer);
+                hits.push((transfer, Target::Transfer(index)));
+            }
         }
         if category == Category::Brewing {
             draw_brewing(
@@ -871,16 +920,18 @@ fn draw_recipes(
             );
             continue;
         }
-        let cols = if grid {
+        let cols = if compact {
+            2
+        } else if grid {
             3
         } else {
             recipe.inputs.len().clamp(1, 5)
         };
         if grid {
-            for slot in 0..9 {
+            for slot in 0..cols * cols {
                 let rect = [
-                    body[0] + 4.0 + (slot % 3) as f32 * CELL,
-                    body[1] + 4.0 + (slot / 3) as f32 * CELL,
+                    body[0] + 4.0 + (slot % cols) as f32 * CELL,
+                    body[1] + 4.0 + (slot / cols) as f32 * CELL,
                     CELL,
                     CELL,
                 ];
@@ -908,7 +959,9 @@ fn draw_recipes(
                 })
                 .enumerate()
             {
-                let position = if grid
+                let position = if compact && !output {
+                    inventory::inventory_cell(recipe, slot)
+                } else if grid
                     && !output
                     && !recipe.shapeless
                     && recipe.width > 0
@@ -1239,13 +1292,11 @@ fn supports_transfer(
     catalog: &Catalog,
     view: &ScreenView<'_>,
     category: Category,
+    grid_side: usize,
 ) -> bool {
     use Category::*;
     match category {
-        Crafting => matches!(
-            view.menu,
-            None | Some("minecraft:crafting" | "minecraft:crafter_3x3")
-        ),
+        Crafting => grid_side != 0,
         // Every other station moves the recipe's items into its own screen.
         Campfire | Compostable | Machine(_) => false,
         // The menu's id names the station where the screen reports one; a screen
@@ -1318,6 +1369,21 @@ fn category_name(host: &dyn ClientHost, category: Category) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_edges_are_drawn_once_and_the_interior_spans_the_rest() {
+        assert_eq!(
+            slices(198., 64., 16., 16.),
+            [
+                (0., 16., 0., 16.),
+                (16., 32., 16., 166.),
+                (48., 16., 182., 16.)
+            ]
+        );
+        assert_eq!(slices(90., 20., 6., 6.)[1], (6., 8., 6., 78.));
+        assert_eq!(slices(26., 28., 8., 9.)[2], (19., 9., 17., 9.));
+        assert_eq!(slices(10., 20., 6., 6.)[1].3, 0.);
+    }
 
     #[test]
     fn grid_excludes_collisions_and_refuses_tiny_space() {
