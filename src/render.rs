@@ -1,6 +1,7 @@
 use mod_api::{ClientHost, ConfigPath, DrawContext, ScreenView};
 
 use crate::catalog::Catalog;
+use crate::inventory;
 use crate::model::{self, Bookmarks, Category, Lookup, Rect, Screen, Settings, Stack};
 use crate::ui::{Background, Region, State, Target, hit, in_rect, read};
 
@@ -774,6 +775,11 @@ fn draw_recipes(
         let _ = icon(draw, arrow, [9.0, 7.0], rect);
     }
     let grid = category == Category::Crafting;
+    let side = if grid {
+        inventory::grid_side(host, view)
+    } else {
+        0
+    };
     let row_h = match category {
         Category::Crafting => 66.0,
         Category::Brewing => 73.0,
@@ -821,7 +827,9 @@ fn draw_recipes(
         .enumerate()
     {
         let recipe = &catalog.index.recipes[index];
+        let compact = side == 2 && inventory::fits_inventory(recipe);
         let body_w = match category {
+            Category::Crafting if compact => 106.0,
             Category::Crafting => 124.0,
             Category::Brewing => 122.0,
             Category::Anvil => 133.0,
@@ -830,11 +838,12 @@ fn draw_recipes(
             Category::Smithing => 116.0,
             _ => (recipe.inputs.len().clamp(1, 5) as f32 * CELL + 65.0).max(90.0),
         };
+        let inset = if compact { CELL / 2.0 } else { 0.0 };
         let body = [
             x + ((w - body_w) / 2.0).floor(),
-            y + 35.0 + row as f32 * row_h,
+            y + 35.0 + row as f32 * row_h + inset,
             body_w,
-            row_h - 4.0,
+            row_h - 4.0 - 2.0 * inset,
         ];
         panel_sprite(draw, "single_recipe_background_v2", body);
         hits.push((body, Target::Body(index)));
@@ -850,7 +859,7 @@ fn draw_recipes(
                         .get(index)
                         .is_some_and(|machine| machine.transfer_menu.as_deref() == view.menu)
             }
-            _ => supports_transfer(host, catalog, view, station),
+            _ => supports_transfer(host, catalog, view, station, side),
         };
         if view.id == "inventory" && !recipe.id.is_empty() && transferable {
             let transfer = [
@@ -859,9 +868,16 @@ fn draw_recipes(
                 13.0,
                 13.0,
             ];
-            button(draw, transfer, "", mouse);
-            let _ = icon(draw, "icons/recipe_transfer", [7.0, 7.0], transfer);
-            hits.push((transfer, Target::Transfer(index)));
+            if side == 2 && !compact {
+                // A table-only recipe stays discoverable without a dead "+".
+                if let Some(id) = catalog.by_key("minecraft:crafting_table") {
+                    draw_item(draw, mouse, catalog, transfer, Stack::one(id), hits);
+                }
+            } else {
+                button(draw, transfer, "", mouse);
+                let _ = icon(draw, "icons/recipe_transfer", [7.0, 7.0], transfer);
+                hits.push((transfer, Target::Transfer(index)));
+            }
         }
         if category == Category::Brewing {
             draw_brewing(
@@ -904,16 +920,18 @@ fn draw_recipes(
             );
             continue;
         }
-        let cols = if grid {
+        let cols = if compact {
+            2
+        } else if grid {
             3
         } else {
             recipe.inputs.len().clamp(1, 5)
         };
         if grid {
-            for slot in 0..9 {
+            for slot in 0..cols * cols {
                 let rect = [
-                    body[0] + 4.0 + (slot % 3) as f32 * CELL,
-                    body[1] + 4.0 + (slot / 3) as f32 * CELL,
+                    body[0] + 4.0 + (slot % cols) as f32 * CELL,
+                    body[1] + 4.0 + (slot / cols) as f32 * CELL,
                     CELL,
                     CELL,
                 ];
@@ -941,7 +959,9 @@ fn draw_recipes(
                 })
                 .enumerate()
             {
-                let position = if grid
+                let position = if compact && !output {
+                    inventory::inventory_cell(recipe, slot)
+                } else if grid
                     && !output
                     && !recipe.shapeless
                     && recipe.width > 0
@@ -1272,13 +1292,11 @@ fn supports_transfer(
     catalog: &Catalog,
     view: &ScreenView<'_>,
     category: Category,
+    grid_side: usize,
 ) -> bool {
     use Category::*;
     match category {
-        Crafting => matches!(
-            view.menu,
-            None | Some("minecraft:crafting" | "minecraft:crafter_3x3")
-        ),
+        Crafting => grid_side != 0,
         // Every other station moves the recipe's items into its own screen.
         Campfire | Compostable | Machine(_) => false,
         // The menu's id names the station where the screen reports one; a screen

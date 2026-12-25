@@ -1,6 +1,7 @@
 mod brewing;
 mod catalog;
 mod creative;
+mod inventory;
 mod model;
 pub mod plugins;
 mod render;
