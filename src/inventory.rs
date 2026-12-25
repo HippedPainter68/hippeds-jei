@@ -56,10 +56,68 @@ pub(crate) fn inventory_cell(recipe: &Recipe, slot: usize) -> usize {
     }
 }
 
+pub(crate) enum Check {
+    Waiting,
+    Ready,
+    Blocked(&'static str, &'static str),
+}
+
+// The server counts the grid and any external sources. A recipe without a
+// book entry or a server without previews still supports native transfer by id.
+pub(crate) fn check(host: &mut dyn ClientHost, id: &str, start: std::time::Instant) -> Check {
+    let Some(&book) = host.recipe_book_ids(id).first() else {
+        return Check::Ready;
+    };
+    let reply = host.transfer_recipe_check(book).map(|check| check.result);
+    decision(reply, start.elapsed())
+}
+
+fn decision(reply: Option<mod_api::RecipeTransferResult>, elapsed: std::time::Duration) -> Check {
+    use mod_api::RecipeTransferResult::*;
+    match reply {
+        Some(Moves) => Check::Ready,
+        None if elapsed < std::time::Duration::from_millis(350) => Check::Waiting,
+        None => Check::Ready,
+
+        Some(Missing) => {
+            Check::Blocked("jei.tooltip.error.recipe.transfer.missing", "Missing items")
+        }
+        Some(NoRoom) => Check::Blocked(
+            "jei.tooltip.error.recipe.transfer.inventory.full",
+            "Inventory full",
+        ),
+        Some(NotIntoMenu) => Check::Blocked(
+            "horizon.recipe_transfer.unavailable",
+            "Recipe does not fit this menu",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Stack;
+
+    #[test]
+    fn waits_for_a_preview_but_does_not_require_server_support() {
+        use mod_api::RecipeTransferResult::*;
+        use std::time::Duration;
+        assert!(matches!(decision(None, Duration::ZERO), Check::Waiting));
+        assert!(matches!(
+            decision(None, Duration::from_secs(1)),
+            Check::Ready
+        ));
+        assert!(matches!(
+            decision(Some(Moves), Duration::ZERO),
+            Check::Ready
+        ));
+        for reason in [Missing, NoRoom, NotIntoMenu] {
+            assert!(matches!(
+                decision(Some(reason), Duration::ZERO),
+                Check::Blocked(..)
+            ));
+        }
+    }
 
     #[test]
     fn distinguishes_menus_with_the_same_slot_count() {

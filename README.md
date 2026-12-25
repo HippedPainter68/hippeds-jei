@@ -11,6 +11,8 @@ registry package `jei_hzn-0.10.11.hmod` was built from.
   pots, repair, transmute, imbue).
 - **Transfer** with the `+` button: a quick move, checked against the target slot, for vanilla stations; the
   recipe-id path for a plugin's machine, which is what asks a mod menu's `menu_transfer` on the server.
+  The inventory shows recipes that fit in a 2×2 grid. Larger recipes show a crafting table icon
+  in place of `+`. Open a table to transfer those recipes into its 3×3 grid.
 - **JEI's search syntax**: `@` mod name, `$` tag, `#` tooltip, `&` id, `%` creative tab, each in three modes, with
   quoted phrases, `\` escapes, `-` exclusion and `|` groups.
 - **Bookmarks**, a lookup history, **hidden ingredients** (Ctrl + click, Ctrl + right click for every variant), an
@@ -24,7 +26,7 @@ registry package `jei_hzn-0.10.11.hmod` was built from.
 ## Build
 
 ```
-cargo test            # 35 tests: search tokenizer, recipes, configuration, keys
+cargo test            # search, recipes, inventory layout, transfers, configuration and keys
 cargo +stable fmt -- --check
 cargo horizon-mod build
 ```
