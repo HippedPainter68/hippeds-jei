@@ -426,8 +426,41 @@ fn sprite_name(name: &str) -> String {
     format!("jei_hzn:gui/sprites/{name}")
 }
 
-fn panel_sprite(draw: &mut dyn DrawContext, name: &str, rect: Rect) {
-    draw.gui_nine_slice(&sprite_name(name), rect, WHITE);
+// Without sprite metadata Horizon falls back to a one-pixel border and
+// tiles the remaining bevel across the panel. Keep the packaged .mcmeta
+// insets and stretch only the interior, even on a rebuilt HUD atlas.
+fn panel_sprite(draw: &mut dyn DrawContext, name: &str, [x, y, w, h]: Rect) {
+    let sprite = sprite_name(name);
+    let (size, left, right) = match name {
+        "gui_background_v2"
+        | "single_recipe_background_v2"
+        | "ingredient_list_background_v2"
+        | "bookmark_list_background_v2" => (64., 16., 16.),
+        "search_background_v2" => (20., 6., 6.),
+        "catalyst_tab_v2" => (28., 8., 9.),
+        "ingredient_list_slot_background_v2"
+        | "bookmark_list_slot_background_v2"
+        | "recipe_catalyst_slot_background_v2" => (18., 4., 4.),
+        _ => return draw.gui_nine_slice(&sprite, [x, y, w, h], WHITE),
+    };
+    for (u, sw, dx, dw) in slices(w, size, left, right) {
+        for (v, sh, dy, dh) in slices(h, size, left, left) {
+            if dw > 0. && dh > 0. {
+                draw.sprite(&sprite, [u, v, sw, sh], [x + dx, y + dy, dw, dh], None);
+            }
+        }
+    }
+}
+
+// Each region is (source offset, source length, destination offset, destination length).
+fn slices(length: f32, size: f32, start: f32, end: f32) -> [(f32, f32, f32, f32); 3] {
+    let a = (length * 0.5).floor().min(start);
+    let b = (length * 0.5).floor().min(end);
+    [
+        (0., a, 0., a),
+        (a, size - a - b, a, length - a - b),
+        (size - b, b, length - b, b),
+    ]
 }
 
 fn icon(draw: &mut dyn DrawContext, name: &str, size: [f32; 2], [x, y, w, h]: Rect) -> bool {
@@ -1318,6 +1351,21 @@ fn category_name(host: &dyn ClientHost, category: Category) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_edges_are_drawn_once_and_the_interior_spans_the_rest() {
+        assert_eq!(
+            slices(198., 64., 16., 16.),
+            [
+                (0., 16., 0., 16.),
+                (16., 32., 16., 166.),
+                (48., 16., 182., 16.)
+            ]
+        );
+        assert_eq!(slices(90., 20., 6., 6.)[1], (6., 8., 6., 78.));
+        assert_eq!(slices(26., 28., 8., 9.)[2], (19., 9., 17., 9.));
+        assert_eq!(slices(10., 20., 6., 6.)[1].3, 0.);
+    }
 
     #[test]
     fn grid_excludes_collisions_and_refuses_tiny_space() {
